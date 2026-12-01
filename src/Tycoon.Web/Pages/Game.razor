@@ -1,0 +1,286 @@
+@page "/game"
+@implements IDisposable
+
+<PageTitle>Tycoon</PageTitle>
+
+<h1>Tycoon</h1>
+
+@if (_engine is null || _human is null)
+{
+    <p>You play against three bots. Get rid of your cards first to become Tycoon.</p>
+    <button @onclick="StartGame">Start game</button>
+}
+else
+{
+    var state = _state ?? _engine.State;
+
+    <!-- ===== status ===== -->
+    <section>
+        <p>
+            <strong>Round @state.RoundNumber / 3</strong>
+            · Phase: @state.Phase
+            @if (state.Revolution)
+            {
+                <strong> · REVOLUTION</strong>
+            }
+        </p>
+        <p><em>@state.LastAction</em></p>
+    </section>
+
+    <!-- ===== opponents ===== -->
+    <section>
+        <h3>Players</h3>
+        <ul>
+            @foreach (var (player, count) in state.CardCounts)
+            {
+                <li style="@(player == state.CurrentPlayer ? "font-weight:bold" : "")">
+                    @player.Name: @count cards
+                    · @(state.Scores.TryGetValue(player, out var score) ? score : 0) pts
+                    @if (state.Titles.TryGetValue(player, out var title))
+                    {
+                        <span> · last round: @title</span>
+                    }
+                    @if (player == state.CurrentPlayer && state.Phase == GamePhase.Playing)
+                    {
+                        <span> ← turn</span>
+                    }
+                </li>
+            }
+        </ul>
+    </section>
+
+    <!-- ===== pile ===== -->
+    <section>
+        <h3>Pile</h3>
+        <p>
+            @if (state.CurrentTop is null)
+            {
+                <span>(empty: any play is allowed)</span>
+            }
+            else
+            {
+                <span>@FormatPlay(state.CurrentTop)</span>
+            }
+        </p>
+    </section>
+
+    <!-- ===== your hand ===== -->
+    <section>
+        <h3>Your hand (@_human.Hand.Count)</h3>
+        <div>
+            @foreach (var card in _human.Hand.Cards.OrderBy(c => c.Rank).ThenBy(c => c.Suit))
+            {
+                var selected = _selected.Contains(card);
+                <button @onclick="() => ToggleCard(card)"
+                        style="margin:2px; min-width:3em; color:@(IsRed(card) ? "crimson" : "black");
+                               background:@(selected ? "#ffe08a" : "white");
+                               border:@(selected ? "2px solid #b8860b" : "1px solid #888")">
+                    @FormatCard(card)
+                </button>
+            }
+        </div>
+
+        @if (_human.IsWaitingForMove)
+        {
+            <p><strong>Your turn.</strong> Select cards of one rank, then play or pass.</p>
+            <button @onclick="PlaySelected" disabled="@(_selected.Count == 0)">Play</button>
+            <button @onclick="Pass" disabled="@(state.CurrentTop is null)">Pass</button>
+        }
+        else if (_human.IsWaitingForCards)
+        {
+            <p><strong>Card exchange:</strong> choose @_human.CardsToGive card(s) to give away.</p>
+            <button @onclick="GiveSelected" disabled="@(_selected.Count != _human.CardsToGive)">
+                Confirm
+            </button>
+        }
+        else if (state.Phase != GamePhase.GameOver)
+        {
+            <p>Waiting for the other players…</p>
+        }
+
+        @if (_message is not null)
+        {
+            <p style="color:crimson">@_message</p>
+        }
+    </section>
+
+    <!-- ===== game over ===== -->
+    @if (state.Phase == GamePhase.GameOver)
+    {
+        <section>
+            <h2>Game over: @_engine.Winner.Name wins!</h2>
+            <ol>
+                @foreach (var (player, points) in state.Scores.OrderByDescending(s => s.Value))
+                {
+                    <li>@player.Name: @points pts</li>
+                }
+            </ol>
+            <button @onclick="Reset">Play again</button>
+        </section>
+    }
+}
+
+@code {
+    private GameEngine? _engine;
+    private HumanPlayer? _human;
+    private GameState? _state;
+    private readonly HashSet<Card> _selected = new();
+    private string? _message;
+
+    // ---------- starting and stopping ----------
+
+    private void StartGame()
+    {
+        _human = new HumanPlayer("You");
+
+        var players = new List<IPlayer>
+        {
+            _human,
+            new BotPlayer("Bot 1", new GreedyStrategy()),
+            new BotPlayer("Bot 2", new GreedyStrategy()),
+            new BotPlayer("Bot 3", new GreedyStrategy())
+        };
+
+        _engine = new GameEngine(players) { BotDelay = TimeSpan.FromMilliseconds(700) };
+        _engine.StateChanged += OnStateChanged;
+        _human.DecisionRequested += OnDecisionRequested;
+
+        // start the game WITHOUT awaiting it here, so the page stays responsive
+        _ = RunGameAsync();
+    }
+
+    private async Task RunGameAsync()
+    {
+        try
+        {
+            await _engine!.PlayGameAsync();
+        }
+        catch (Exception ex)
+        {
+            _message = "Error: " + ex.Message;   // show bugs instead of failing silently
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void Reset()
+    {
+        Unsubscribe();
+        _engine = null;
+        _human = null;
+        _state = null;
+        _selected.Clear();
+        _message = null;
+    }
+
+    // ---------- events from the engine ----------
+
+    private void OnStateChanged(GameState state)
+    {
+        _state = state;
+        InvokeAsync(StateHasChanged);   // redraw the page
+    }
+
+    private void OnDecisionRequested()
+    {
+        _selected.Clear();
+        InvokeAsync(StateHasChanged);
+    }
+
+    // ---------- user actions ----------
+
+    private void ToggleCard(Card card)
+    {
+        _message = null;
+        if (!_selected.Remove(card))
+            _selected.Add(card);
+    }
+
+    private void PlaySelected()
+    {
+        Play play;
+        try
+        {
+            play = new Play(_selected);   // checks 1–4 cards of the same rank
+        }
+        catch (ArgumentException)
+        {
+            _message = "Select 1–4 cards of the same rank.";
+            return;
+        }
+
+        if (_human!.SubmitMove(play))
+        {
+            _selected.Clear();
+            _message = null;
+        }
+        else
+        {
+            _message = "That play doesn't beat the pile.";
+        }
+    }
+
+    private void Pass()
+    {
+        if (_human!.SubmitMove(null))
+        {
+            _selected.Clear();
+            _message = null;
+        }
+        else
+        {
+            _message = "You can't pass when leading on an empty pile.";
+        }
+    }
+
+    private void GiveSelected()
+    {
+        if (_human!.SubmitCardsToGive(_selected))
+        {
+            _selected.Clear();
+            _message = null;
+        }
+        else
+        {
+            _message = $"Choose exactly {_human.CardsToGive} card(s).";
+        }
+    }
+
+    // ---------- display helpers ----------
+
+    private static string FormatPlay(Play play) =>
+        string.Join(" ", play.Cards.Select(FormatCard));
+
+    private static string FormatCard(Card card) => RankLabel(card.Rank) + SuitSymbol(card.Suit);
+
+    private static bool IsRed(Card card) =>
+        card.Suit is Suit.Hearts or Suit.Diamonds;
+
+    private static string RankLabel(Rank rank) => rank switch
+    {
+        Rank.Jack  => "J",
+        Rank.Queen => "Q",
+        Rank.King  => "K",
+        Rank.Ace   => "A",
+        Rank.Two   => "2",
+        _          => ((int)rank + 3).ToString()   // Three = 0 → "3", Four = 1 → "4", …
+    };
+
+    private static string SuitSymbol(Suit suit) => suit switch
+    {
+        Suit.Spades   => "♠",
+        Suit.Hearts   => "♥",
+        Suit.Diamonds => "♦",
+        Suit.Clubs    => "♣",
+        _             => "?"
+    };
+
+    // ---------- cleanup ----------
+
+    private void Unsubscribe()
+    {
+        if (_engine is not null) _engine.StateChanged -= OnStateChanged;
+        if (_human is not null) _human.DecisionRequested -= OnDecisionRequested;
+    }
+
+    public void Dispose() => Unsubscribe();
+}

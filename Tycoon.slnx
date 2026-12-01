@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Tycoon.Core/Tycoon.Core.csproj" />
+    <Project Path="src/Tycoon.Web/Tycoon.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Tycoon.Tests/Tycoon.Tests.csproj" />
+  </Folder>
+</Solution>
